@@ -1,0 +1,66 @@
+# Publishes the GitHub release of a tag vX.Y.Z whose commit sets X.Y.Z and pins all SNAPSHOTs.
+name: Release
+
+on:
+  push:
+    # Stable releases and explicit pre-releases (e.g. v1.0.0-rc.1); nightlies use nightly.yml.
+    tags: ['v*', '!v*-nightly.*']
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_ARGS: --global-settings .github/maven-settings.xml -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Check version and pinned dependencies
+        run: |
+          version=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match project version v$version."
+            exit 1
+          fi
+          if grep -rn --include=pom.xml -e '-SNAPSHOT' .; then
+            echo "::error::A release must pin every SNAPSHOT dependency to a timestamped version."
+            exit 1
+          fi
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd assets
+          sha256sum HooriAPI-* > SHA256SUMS
+          case "${GITHUB_REF_NAME%%+*}" in
+            *-*) prerelease=--prerelease ;;
+            *) prerelease=--prerelease=false ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" --draft "$prerelease" --verify-tag \
+            --title "HooriAPI ${GITHUB_REF_NAME#v}" HooriAPI-* SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --draft=false "$prerelease"

@@ -1,0 +1,30 @@
+# Builds, tests, and checks formatting on every pull request and push to main.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MAVEN_ARGS: --global-settings .github/maven-settings.xml -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      # -U ensures rethinkj UI SNAPSHOTs are refreshed on every CI run.
+      - run: mvn -B -U verify

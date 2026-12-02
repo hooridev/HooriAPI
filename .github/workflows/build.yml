@@ -1,0 +1,76 @@
+# Builds the platform bundle (jpackage app image + archive, plus Windows Inno Setup installer)
+# and smoke-tests it headlessly. Called by nightly.yml, manual dispatch, or bundle-affecting PRs.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Override version (e.g. nightly) instead of the POM version
+        type: string
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Override version (e.g. nightly) instead of the POM version
+        type: string
+        required: false
+  pull_request:
+    paths:
+      - .github/workflows/build.yml
+      - LICENSE
+      - app/src/bundle/**
+      - app/src/main/java/dev/hoori/api/app/BundleIcon.java
+      - app/pom.xml
+      - pom.xml
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_ARGS: --global-settings .github/maven-settings.xml -Daether.connector.http.retryHandler.count=8 -Daether.transport.http.retryHandler.count=8
+
+jobs:
+  bundle:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Set the version
+        if: inputs.version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: mvn -B -q org.codehaus.mojo:versions-maven-plugin:2.25.2:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+      - run: mvn -B -U -Pbundle verify
+      - name: Smoke test
+        # Verifies launcher, bundled runtime, and bundled native libraries without opening a window.
+        run: |
+          image=app/target/bundle/image/HooriAPI
+          launcher=$image/bin/HooriAPI
+          if [ "$RUNNER_OS" = Windows ]; then launcher=$image/HooriAPI.exe; fi
+          printf 'size 1000 700 scale 2\nframe\nsnap start\n' > "$RUNNER_TEMP/smoke.txt"
+          mkdir "$RUNNER_TEMP/cache"
+          XDG_CACHE_HOME="$RUNNER_TEMP/cache" "$launcher" --script "$RUNNER_TEMP/smoke.txt" --out "$RUNNER_TEMP/smoke"
+          test -s "$RUNNER_TEMP/smoke/start.png"
+          test -z "$(ls -A "$RUNNER_TEMP/cache")"
+          test ! -e "${LOCALAPPDATA:-/nonexistent}/rethinkj-ui"
+      - name: Installer
+        if: runner.os == 'Windows'
+        run: |
+          version=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+          MSYS_NO_PATHCONV=1 "C:/Program Files (x86)/Inno Setup 6/ISCC.exe" /DVersion="$version" app/src/bundle/HooriAPI.iss
+      - uses: actions/upload-artifact@v5
+        with:
+          name: bundle-${{ runner.os }}
+          path: app/target/bundle/HooriAPI-*
+          if-no-files-found: error
